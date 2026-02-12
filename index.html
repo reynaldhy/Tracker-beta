@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Zero Two Beta</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+<style>
+body{margin:0;font-family:monospace;background:#0d1117;color:#00ff99;}
+h2,h3{color:#00ff99;}
+input,button{padding:8px;margin:5px 0;width:100%;background:#161b22;border:1px solid #00ff99;color:#00ff99;}
+button:hover{background:#00ff99;color:#000;}
+#dashboard{display:none;padding:15px;}
+#map{height:40vh;margin-bottom:10px;}
+table{width:100%;border-collapse:collapse;margin-top:10px;}
+th,td{border:1px solid #00ff99;padding:5px;}
+pre{background:#000;padding:10px;overflow:auto;}
+.deleteBtn{background:red;color:#fff;border:none;padding:3px 5px;cursor:pointer;}
+</style>
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="login">
+<h2>Zero Two Beta</h2>
+<input type="email" id="email" placeholder="Email">
+<input type="password" id="password" placeholder="Password">
+<button onclick="login()">Login</button>
+<button onclick="signup()">Register</button>
+<p id="msg"></p>
+</div>
+
+<!-- DASHBOARD -->
+<div id="dashboard">
+<h2>🚀 Zero Two PANEL</h2>
+<p id="roleInfo"></p>
+<button onclick="logout()">Logout</button>
+<button onclick="refreshAllUsers()">Refresh All Users OSINT/WA</button>
+<button onclick="generateAllWALinks()">Generate All WA Links</button>
+
+<h3>🌍 GPS Tracking</h3>
+<div id="map"></div>
+
+<h3>📂 Export Data</h3>
+<button onclick="exportCSV()">Export CSV</button>
+<button onclick="exportJSON()">Export JSON</button>
+
+<table id="historyTable">
+<thead>
+<tr><th>User</th><th>Lat</th><th>Lon</th><th>Time</th><th>Action</th></tr>
+</thead>
+<tbody></tbody>
+</table>
+
+<h3>🔎 OSINT Multi Input</h3>
+<input type="text" id="username" placeholder="domain / github / ip">
+<pre id="osintResult"></pre>
+
+<h3>📱 WA Tracker ELITE (Legal)</h3>
+<input type="text" id="phoneNumber" placeholder="+628xxxx">
+<pre id="phoneResult"></pre>
+
+<pre id="allWALinks"></pre>
+
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-database-compat.js"></script>
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<script>
+// ===== FIREBASE CONFIG =====
+const firebaseConfig = {
+ apiKey: "AIzaSyByJYdQ4ULe73gk6_2KVVFdNcCSjBUQSBw",
+  authDomain: "tracking-b4874.firebaseapp.com",
+  databaseURL: "https://tracking-b4874-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "tracking-b4874",
+  storageBucket: "tracking-b4874.firebasestorage.app",
+  messagingSenderId: "629504925821",
+  appId: "1:629504925821:web:94e1ad0af550feef469114",
+};
+firebase.initializeApp(firebaseConfig);
+const auth=firebase.auth();
+const db=firebase.database();
+
+// ===== ADMIN EMAIL (Nadd langsung admin) =====
+const adminEmails=["budiprawito16@gmail.com"];
+
+// ===== ELEMENTS =====
+const loginDiv = document.getElementById("login");
+const dashboardDiv = document.getElementById("dashboard");
+const msg = document.getElementById("msg");
+
+// ===== AUTH =====
+function signup(){
+  const emailVal=document.getElementById("email").value;
+  const passVal=document.getElementById("password").value;
+  const role=adminEmails.includes(emailVal)?"admin":"user";
+  auth.createUserWithEmailAndPassword(emailVal,passVal)
+    .then(()=> {
+      db.ref("users/"+emailVal.replace(/\./g,'_')).set({role});
+      msg.innerText="Registered as "+role;
+    })
+    .catch(e => {
+      if(e.code==="auth/email-already-in-use"){
+        msg.innerText="Email sudah ada, mencoba login...";
+        login();
+      }else{
+        msg.innerText=e.message;
+      }
+    });
+}
+
+function login(){
+  const emailVal = document.getElementById("email").value;
+  const passVal = document.getElementById("password").value;
+
+  auth.signInWithEmailAndPassword(emailVal,passVal)
+    .then(user=>{
+      loginDiv.style.display = "none";
+      dashboardDiv.style.display = "block";
+      const role = adminEmails.includes(emailVal) ? "ADMIN" : "USER";
+      document.getElementById("roleInfo").innerText = "Role: "+role;
+      initDashboard(emailVal,role);
+      startLiveUpdates();
+    })
+    .catch(e=>{
+      msg.innerText=e.message;
+    });
+}
+
+function logout(){
+  auth.signOut();
+  loginDiv.style.display = "block";
+  dashboardDiv.style.display = "none";
+}
+
+// ===== MAP =====
+let map=L.map('map').setView([-6.2,106.8],10);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+let markers={};
+
+function initDashboard(email,role){
+  const uid=email.replace(/\./g,'_');
+  if(role==="ADMIN"){
+    db.ref("locations").on("child_added",snap=>{
+      snap.forEach(child=>{
+        addMarker(snap.key,child.val());
+        addRow(snap.key,child.key,child.val(),true);
+      });
+    });
+  }else{
+    navigator.geolocation.watchPosition(pos=>{
+      const data={lat:pos.coords.latitude,lon:pos.coords.longitude,time:new Date().toISOString()};
+      db.ref("locations/"+uid).push(data);
+      addMarker(uid,data);
+      addRow(uid,null,data,false);
+    });
+  }
+}
+
+function addMarker(user,data){
+  if(markers[user]) markers[user].setLatLng([data.lat,data.lon]);
+  else markers[user]=L.marker([data.lat,data.lon]).addTo(map).bindPopup(user);
+}
+
+function addRow(user,key,data,isAdmin){
+  const tr=document.createElement("tr");
+  tr.innerHTML=`<td>${user}</td><td>${data.lat}</td><td>${data.lon}</td><td>${data.time}</td>`;
+  if(isAdmin) tr.innerHTML+=`<td><button class="deleteBtn" onclick="deleteLocation('${user}','${key}')">DEL</button></td>`;
+  else tr.innerHTML+="<td>-</td>";
+  document.querySelector("#historyTable tbody").prepend(tr);
+}
+
+function deleteLocation(user,key){
+  if(confirm("Hapus lokasi ini?")){
+    db.ref("locations/"+user+"/"+key).remove();
+  }
+}
+
+function exportCSV(){
+  let csv="User,Lat,Lon,Time\n";
+  document.querySelectorAll("#historyTable tbody tr").forEach(tr=>{
+    csv+=Array.from(tr.children).slice(0,4).map(td=>td.innerText).join(",")+"\n";
+  });
+  const blob=new Blob([csv]);
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download="locations.csv";
+  a.click();
+}
+
+function exportJSON(){
+  let json=[];
+  document.querySelectorAll("#historyTable tbody tr").forEach(tr=>{
+    let tds=tr.children;
+    json.push({user:tds[0].innerText,lat:tds[1].innerText,lon:tds[2].innerText,time:tds[3].innerText});
+  });
+  const blob=new Blob([JSON.stringify(json,null,2)]);
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(blob);
+  a.download="locations.json";
+  a.click();
+}
+
+// ===== OSINT =====
+async function trackOSINT(){
+  const input=document.getElementById("username").value;
+  if(!input.trim()) return;
+  let result={};
+  const items=input.split(",").map(i=>i.trim());
+  for(let item of items){
+    result[item]={};
+    try{
+      let g=await fetch(`https://api.github.com/users/${item}`);
+      result[item].github=g.status===200?await g.json():"Not Found";
+      let h=await fetch(`https://api.hunter.io/v2/domain-search?domain=${item}&api_key=60f3397c6471a40874c806d0b3ef83644c11ec4e`);
+      result[item].hunter=await h.json();
+      let s=await fetch(`https://api.shodan.io/shodan/host/search?query=${item}&key=NBzh1tvsXxNyPpFvEZkAKALy8JN82x5W`);
+      result[item].shodan=await s.json();
+    }catch(e){result[item].error=e.toString();}
+  }
+  document.getElementById("osintResult").textContent=JSON.stringify(result,null,2);
+}
+
+// ===== WA ELITE + API VALIDASI =====
+async function trackPhone(){
+  const number=document.getElementById("phoneNumber").value.trim();
+  if(!number.startsWith("+") || number.length<8){
+    document.getElementById("phoneResult").textContent="Format salah +628xxxx";
+    return;
+  }
+  try{
+    const apiKey="e94db79816c54ebe8502272ec63e1b80";
+    const res=await fetch(`https://apilayer.net/api/validate?access_key=${apiKey}&number=${number}&country_code=&format=1`);
+    const data=await res.json();
+    let result={};
+    result.valid=data.valid;
+    result.international_format=data.international_format;
+    result.country_name=data.country_name;
+    result.carrier=data.carrier || "Unknown";
+    result.line_type=data.line_type;
+    result.whatsapp_link=`https://wa.me/${data.international_format.replace('+','')}`;
+    document.getElementById("phoneResult").textContent=JSON.stringify(result,null,2);
+  }catch(e){
+    document.getElementById("phoneResult").textContent="Error: "+e.toString();
+  }
+}
+// ===== SCAMMER LOOKUP =====
+async function trackScammer() {
+    const query = document.getElementById("scammerInput").value.trim();
+    if (!query) {
+      alert("Masukkan email/nomor/username");
+      return;
+    }
+    const output = document.getElementById("scammerResult");
+    output.textContent = "Mencari identitas...";
+    
+    let result = {};
+    
+    try {
+      if (query.includes("@")) {
+        let h = await fetch(`https://api.hunter.io/v2/email-verifier?email=${query}&api_key=YOUR_HUNTER_KEY`);
+        result.hunter = await h.json();
+        let hibp = await fetch(`https://haveibeenpwned.com/api/v3/breachedaccount/${query}`, {
+          headers: { 'hibp-api-key': 'YOUR_HIBP_KEY' }
+        });
+        result.hibp = hibp.status === 200 ? await hibp.json() : "Tidak ada breach";
+      }
+      
+      if (query.startsWith("+")) {
+        let n = await fetch(`https://apilayer.net/api/validate?access_key=YOUR_NUMVERIFY_KEY&number=${query}&format=1`);
+        result.numverify = await n.json();
+      }
+      
+      output.textContent = JSON.stringify(result, null, 2);
+    } catch (e) {
+      output.textContent = "Error: " + e.toString();
+    }
+}
+
+// ===== LIVE REFRESH =====
+function startLiveUpdates(){
+  setInterval(()=>{ if(document.getElementById("username").value.trim()!=="") trackOSINT(); },30000);
+  setInterval(()=>{ if(document.getElementById("phoneNumber").value.trim()!=="") trackPhone(); },30000);
+}
+
+// ===== ADMIN REFRESH SEMUA =====
+function refreshAllUsers(){
+  if(!confirm("Refresh OSINT & WA tracker semua user?")) return;
+  db.ref("users").once("value").then(snapshot=>{
+    snapshot.forEach(u=>{
+      const email=u.key.replace(/_/g,'.');
+      console.log("Refresh user:",email);
+    });
+    alert("Refresh triggered (cek console untuk log).");
+  });
+}
+
+// ===== ADMIN GENERATE WA LINKS SEMUA =====
+function generateAllWALinks(){
+  const output=document.getElementById("allWALinks");
+  output.textContent="";
+  db.ref("locations").once("value").then(snap=>{
+    snap.forEach(userSnap=>{
+      const user=userSnap.key;
+      userSnap.forEach(loc=>{
+        const number=loc.val().phone||null;
+        if(number){
+          const link=`https://wa.me/${number.replace('+','')}`;
+          output.textContent+=`${user}: ${link}\n`;
+        }
+      });
+    });
+  });
+}
+</script>
+</body>
+</html>
